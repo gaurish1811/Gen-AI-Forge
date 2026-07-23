@@ -1,0 +1,987 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Forge — Build Custom AI Models Instantly</title>
+  <meta name="description" content="AI Forge is a meta-AI platform that generates fully configured, task-specific AI models on demand. Describe what you need, and AI Forge builds the model for you." />
+  <meta name="theme-color" content="#080b14" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚡</text></svg>" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<div id="app">
+  <div class="loading-splash" id="loading-splash">
+    <div class="splash-content">
+      <div class="splash-icon">⚡</div>
+      <div class="splash-brand">AI Forge</div>
+      <div class="splash-bar"><div class="splash-bar-fill"></div></div>
+    </div>
+  </div>
+</div>
+
+<style>
+  .loading-splash {
+    position: fixed; inset: 0; background: #080b14;
+    display: flex; align-items: center; justify-content: center;
+    z-index: 1000; transition: opacity 0.4s ease;
+  }
+  .loading-splash.hidden { opacity: 0; pointer-events: none; }
+  .splash-content { text-align: center; }
+  .splash-icon {
+    font-size: 4rem; display: block; margin-bottom: 16px;
+    filter: drop-shadow(0 0 20px rgba(99,102,241,0.9));
+    animation: splashPulse 1s ease-in-out infinite alternate;
+  }
+  @keyframes splashPulse { from { transform: scale(0.95); } to { transform: scale(1.05); } }
+  .splash-brand {
+    font-family: 'Inter', sans-serif; font-size: 1.8rem; font-weight: 900;
+    background: linear-gradient(135deg, #6366f1 0%, #a855f7 50%, #ec4899 100%);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
+    margin-bottom: 24px;
+  }
+  .splash-bar { width: 160px; height: 3px; background: rgba(255,255,255,0.1); border-radius: 2px; overflow: hidden; margin: 0 auto; }
+  .splash-bar-fill {
+    height: 100%; background: linear-gradient(135deg, #6366f1, #ec4899);
+    border-radius: 2px; animation: splashLoad 1.2s ease-in-out forwards;
+  }
+  @keyframes splashLoad { from { width: 0%; } to { width: 100%; } }
+</style>
+
+<script>
+// ============================================================
+// AI FORGE — All-in-one script (no ES modules, works from file://)
+// ============================================================
+
+// ── CONFIG ──────────────────────────────────────────────────
+// Groq API (free, no billing needed)
+const GROQ_BASE = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_MODELS = ['llama-3.3-70b-versatile','llama-3.1-70b-versatile','llama3-70b-8192','mixtral-8x7b-32768','gemma2-9b-it'];
+
+// Gemini API (requires billing in some regions)
+const PREFERRED_MODELS = [
+  'gemini-2.0-flash','gemini-2.0-flash-lite','gemini-1.5-flash',
+  'gemini-1.5-flash-latest','gemini-1.5-flash-001','gemini-1.5-flash-8b',
+  'gemini-1.5-pro','gemini-1.5-pro-001',
+];
+const GEMINI_BASES = [
+  'https://generativelanguage.googleapis.com/v1beta/models',
+  'https://generativelanguage.googleapis.com/v1/models',
+];
+
+const MODEL_CATEGORIES = [
+  { id: 'assistant',  label: 'Personal Assistant', icon: '🤖', gradient: 'linear-gradient(135deg, #6366f1, #8b5cf6)' },
+  { id: 'writer',     label: 'Content Writer',      icon: '✍️',  gradient: 'linear-gradient(135deg, #f59e0b, #ef4444)' },
+  { id: 'analyst',    label: 'Data Analyst',        icon: '📊', gradient: 'linear-gradient(135deg, #06b6d4, #3b82f6)' },
+  { id: 'tutor',      label: 'Tutor / Educator',    icon: '🎓', gradient: 'linear-gradient(135deg, #10b981, #059669)' },
+  { id: 'coder',      label: 'Code Expert',         icon: '💻', gradient: 'linear-gradient(135deg, #ec4899, #8b5cf6)' },
+  { id: 'creative',   label: 'Creative AI',          icon: '🎨', gradient: 'linear-gradient(135deg, #f97316, #eab308)' },
+  { id: 'support',    label: 'Customer Support',    icon: '💬', gradient: 'linear-gradient(135deg, #14b8a6, #06b6d4)' },
+  { id: 'researcher', label: 'Research Assistant',  icon: '🔬', gradient: 'linear-gradient(135deg, #a855f7, #ec4899)' },
+];
+
+// ── AUTO CATEGORY DETECTION ──────────────────────────────────
+const CATEGORY_KEYWORDS = {
+  assistant:  ['assistant','helper','help me','answer','question','manage','organiz','schedule','remind','plan','personal','task'],
+  writer:     ['write','writing','writer','content','blog','article','essay','copy','email','caption','post','social','newsletter','draft'],
+  analyst:    ['data','analy','report','insight','trend','metric','dashboard','statistic','chart','excel','csv','number','finance','budget'],
+  tutor:      ['teach','tutor','learn','student','educat','explain','lesson','course','study','quiz','exam','school','homework','doubt'],
+  coder:      ['code','coding','program','develop','debug','script','software','app','function','algorithm','bug','api','tech'],
+  creative:   ['creative','art','story','fiction','imagine','poem','music','invent','novel','character','game','fun','roast','joke'],
+  support:    ['customer','support','service','complaint','ticket','helpdesk','faq','refund','order','client'],
+  researcher: ['research','find','search','summari','paper','fact','information','gather','source','topic','investigate','news'],
+};
+
+function autoDetectCategory(text) {
+  const lower = text.toLowerCase();
+  const scores = {};
+  for (const [cat, kws] of Object.entries(CATEGORY_KEYWORDS)) {
+    scores[cat] = kws.reduce((s, kw) => s + (lower.includes(kw) ? 1 : 0), 0);
+  }
+  const best = Object.entries(scores).sort((a, b) => b[1] - a[1])[0];
+  return best[1] > 0 ? best[0] : null;
+}
+
+// ── STORAGE ──────────────────────────────────────────────────
+const Storage = {
+  saveApiKey(k)    { localStorage.setItem('ai_forge_api_key', k); },
+  loadApiKey()     { return localStorage.getItem('ai_forge_api_key') || ''; },
+  clearApiKey()    { localStorage.removeItem('ai_forge_api_key'); localStorage.removeItem('ai_forge_provider'); },
+  saveProvider(p)  { localStorage.setItem('ai_forge_provider', p); },
+  loadProvider()   { return localStorage.getItem('ai_forge_provider') || 'groq'; },
+  saveModel(model) {
+    const all = this.loadAllModels();
+    const idx = all.findIndex(m => m.id === model.id);
+    if (idx >= 0) all[idx] = model; else all.unshift(model);
+    localStorage.setItem('ai_forge_models', JSON.stringify(all));
+    return model;
+  },
+  loadAllModels()  { try { return JSON.parse(localStorage.getItem('ai_forge_models')) || []; } catch { return []; } },
+  loadModel(id)    { return this.loadAllModels().find(m => m.id === id) || null; },
+  deleteModel(id)  { localStorage.setItem('ai_forge_models', JSON.stringify(this.loadAllModels().filter(m => m.id !== id))); },
+  updateChat(id, history) {
+    const m = this.loadModel(id);
+    if (m) { m.chatHistory = history; m.lastUsed = new Date().toISOString(); this.saveModel(m); }
+  },
+  genId() { return `model_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`; },
+};
+
+// ── GEMINI / GROQ API ─────────────────────────────────────────
+let activeBase  = null;
+let activeModel = null;
+let provider    = 'gemini'; // 'gemini' or 'groq'
+
+// ── GROQ CALL ─────────────────────────────────────────────────
+async function callGroq(apiKey, userMessage, systemPrompt, history = [], temperature = 0.7) {
+  const messages = [];
+  if (systemPrompt) messages.push({ role: 'system', content: systemPrompt });
+  history.forEach(h => messages.push({ role: h.role === 'user' ? 'user' : 'assistant', content: h.parts?.[0]?.text || h.content || '' }));
+  messages.push({ role: 'user', content: userMessage });
+
+  // Try each Groq model until one works
+  let lastErr;
+  for (const model of GROQ_MODELS) {
+    try {
+      const res = await fetch(GROQ_BASE, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
+        body: JSON.stringify({ model, messages, temperature, max_tokens: 2048 }),
+      });
+      if (!res.ok) { const e = await res.json().catch(()=>({})); throw new Error(e?.error?.message || `HTTP ${res.status}`); }
+      const data = await res.json();
+      activeModel = model;
+      return data.choices?.[0]?.message?.content || '';
+    } catch(e) { lastErr = e; }
+  }
+  throw lastErr;
+}
+
+// ── GEMINI DISCOVER + CALL ────────────────────────────────────
+async function discoverModel(apiKey) {
+  for (const base of GEMINI_BASES) {
+    try {
+      const res = await fetch(`${base}?key=${apiKey}`, { headers: { 'x-goog-api-key': apiKey } });
+      if (!res.ok) continue;
+      const data = await res.json();
+      const names = (data.models || [])
+        .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+        .map(m => m.name.replace('models/', ''));
+      for (const pref of PREFERRED_MODELS) {
+        if (names.includes(pref)) { activeBase = base; activeModel = pref; return; }
+      }
+      if (names.length > 0) { activeBase = base; activeModel = names[0]; return; }
+    } catch(e) { /* try next */ }
+  }
+  throw new Error('No compatible Gemini model found for your key.');
+}
+
+async function callGemini(apiKey, userMessage, systemPrompt, history = [], temperature = 0.7) {
+  // Route to Groq if that's the active provider
+  if (provider === 'groq') return callGroq(apiKey, userMessage, systemPrompt, history, temperature);
+
+  if (!activeModel) await discoverModel(apiKey);
+  const contents = [...history, { role: 'user', parts: [{ text: userMessage }] }];
+  const body = { contents, generationConfig: { temperature, maxOutputTokens: 2048 } };
+  if (systemPrompt) body.system_instruction = { parts: [{ text: systemPrompt }] };
+
+  const res = await fetch(`${activeBase}/${activeModel}:generateContent?key=${apiKey}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    if (res.status === 404) { activeModel = null; activeBase = null; await discoverModel(apiKey); return callGemini(apiKey, userMessage, systemPrompt, history, temperature); }
+    throw new Error(err?.error?.message || `HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  return data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+}
+
+
+// ── MODEL GENERATION ──────────────────────────────────────────
+function getCatById(id) { return MODEL_CATEGORIES.find(c => c.id === id) || MODEL_CATEGORIES[0]; }
+
+async function generateModel(apiKey, description, categoryId, onStatus) {
+  const cat = getCatById(categoryId);
+  onStatus('Analyzing your requirements...');
+
+  const metaPrompt = `You are an expert AI system designer. Create a complete AI model configuration for this task.
+
+USER'S TASK: "${description}"
+CATEGORY: "${cat.label}"
+
+Return ONLY valid JSON (no markdown, no code blocks) with this structure:
+{
+  "name": "<short catchy name, 2-4 words>",
+  "tagline": "<one compelling sentence>",
+  "systemPrompt": "<detailed system prompt 150-300 words defining persona, expertise, style, constraints>",
+  "temperature": <0.1-1.0 appropriate for task>,
+  "capabilities": ["<cap1>","<cap2>","<cap3>","<cap4>"],
+  "exampleQuestions": ["<q1>","<q2>","<q3>"],
+  "persona": "<2-3 sentences on personality and tone>",
+  "limitations": "<1-2 sentences on boundaries>"
+}`;
+
+  onStatus('Designing model with Gemini AI...');
+  let raw = await callGemini(apiKey, metaPrompt, null, [], 0.7);
+
+  onStatus('Parsing configuration...');
+  const cleaned = raw.replace(/^```json\s*/i,'').replace(/^```\s*/i,'').replace(/```\s*$/i,'').trim();
+  let cfg;
+  try { cfg = JSON.parse(cleaned); }
+  catch {
+    const m = cleaned.match(/\{[\s\S]*\}/);
+    if (m) { try { cfg = JSON.parse(m[0]); } catch { throw new Error('Could not parse AI response. Try again.'); } }
+    else throw new Error('Could not parse AI response. Try again.');
+  }
+
+  onStatus('Finalizing your AI model...');
+  return {
+    id: Storage.genId(),
+    name: cfg.name || 'Custom AI',
+    tagline: cfg.tagline || description,
+    category: categoryId,
+    categoryLabel: cat.label,
+    categoryIcon: cat.icon,
+    categoryGradient: cat.gradient,
+    systemPrompt: cfg.systemPrompt || '',
+    temperature: Math.min(Math.max(parseFloat(cfg.temperature)||0.7, 0.1), 1.0),
+    capabilities: cfg.capabilities || [],
+    exampleQuestions: cfg.exampleQuestions || [],
+    persona: cfg.persona || '',
+    limitations: cfg.limitations || '',
+    userDescription: description,
+    createdAt: new Date().toISOString(),
+    lastUsed: null,
+    chatHistory: [],
+  };
+}
+
+// ── STATE ─────────────────────────────────────────────────────
+const State = {
+  screen: 'setup',
+  apiKey: '',
+  currentModel: null,
+  chatHistory: [],
+  builderData: { description: '', category: 'assistant' },
+  generatedConfig: null,
+  isLoading: false,
+};
+
+// ── UTILS ─────────────────────────────────────────────────────
+const delay = ms => new Promise(r => setTimeout(r, ms));
+const $ = id => document.getElementById(id);
+const app = () => document.getElementById('app');
+
+function downloadText(filename, content) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([content], { type: 'text/plain' }));
+  a.download = filename; a.click();
+}
+
+function fmt(text) {
+  return text
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/\*\*(.*?)\*\*/g,'<strong>$1</strong>')
+    .replace(/\*(.*?)\*/g,'<em>$1</em>')
+    .replace(/`(.*?)`/g,'<code>$1</code>')
+    .replace(/\n/g,'<br>');
+}
+function fmtTime(ts) {
+  if (!ts) return '';
+  return new Date(ts).toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'});
+}
+function scrollBottom() {
+  setTimeout(() => { const el = $('chat-messages'); if(el) el.scrollTop=el.scrollHeight; }, 60);
+}
+
+// ── NAVIGATE ─────────────────────────────────────────────────
+function go(screen, payload={}) {
+  Object.assign(State, { screen }, payload);
+  render();
+}
+
+function render() {
+  const el = app();
+  el.className = `screen-${State.screen}`;
+  switch(State.screen) {
+    case 'setup':     renderSetup(el); break;
+    case 'dashboard': renderDashboard(el); break;
+    case 'builder':   renderBuilder(el); break;
+    case 'generating':renderGenerating(el); break;
+    case 'review':    renderReview(el); break;
+    case 'chat':      renderChat(el); break;
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
+// SCREEN: SETUP
+// ══════════════════════════════════════════════════════════════
+function renderSetup(el) {
+  el.innerHTML = `
+  <div class="setup-screen">
+    <div class="setup-card glass-card">
+      <div class="setup-logo">
+        <div class="logo-icon">⚡</div>
+        <h1 class="logo-text">AI Forge</h1>
+        <p class="logo-sub">The AI that builds AI models</p>
+      </div>
+      <div class="setup-content">
+        <h2>Choose Your AI Provider</h2>
+        <div class="provider-tabs">
+          <button class="provider-tab active" id="tab-groq" data-provider="groq">
+            <span class="tab-icon">⚡</span>
+            <span class="tab-title">Groq <span class="tab-badge">Recommended</span></span>
+            <span class="tab-desc">Free • No billing • Works in India</span>
+          </button>
+          <button class="provider-tab" id="tab-gemini" data-provider="gemini">
+            <span class="tab-icon">🔷</span>
+            <span class="tab-title">Google Gemini</span>
+            <span class="tab-desc">Requires billing setup</span>
+          </button>
+        </div>
+
+        <div id="groq-section">
+          <div class="input-group">
+            <label for="api-key-input">Groq API Key</label>
+            <div class="input-wrapper">
+              <input type="password" id="api-key-input" placeholder="gsk_..." class="text-input" autocomplete="off" />
+              <button class="btn-icon" id="toggle-vis" title="Show/Hide">👁</button>
+            </div>
+            <p class="input-hint">Get a free key at <a href="https://console.groq.com/keys" target="_blank">console.groq.com</a> — just sign up with email, no card needed!</p>
+          </div>
+        </div>
+
+        <div id="gemini-section" style="display:none">
+          <div class="input-group">
+            <label for="api-key-input-g">Gemini API Key</label>
+            <div class="input-wrapper">
+              <input type="password" id="api-key-input-g" placeholder="AIza... or AQ..." class="text-input" autocomplete="off" />
+              <button class="btn-icon" id="toggle-vis-g" title="Show/Hide">👁</button>
+            </div>
+            <p class="input-hint">Get a key at <a href="https://aistudio.google.com/apikey" target="_blank">aistudio.google.com</a> — requires billing in India</p>
+          </div>
+        </div>
+
+        <div id="setup-error" class="error-msg hidden"></div>
+        <button id="setup-submit" class="btn-primary btn-full">
+          <span>Connect &amp; Launch</span><span class="btn-arrow">→</span>
+        </button>
+      </div>
+      <div class="setup-features">
+        <div class="feature-chip">🔒 Stored locally</div>
+        <div class="feature-chip">⚡ Free to start</div>
+        <div class="feature-chip">🤖 Unlimited models</div>
+      </div>
+    </div>
+  </div>`;
+
+  let activeProvider = 'groq';
+
+  // Provider tabs
+  document.querySelectorAll('.provider-tab').forEach(tab => {
+    tab.onclick = () => {
+      document.querySelectorAll('.provider-tab').forEach(t => t.classList.remove('active'));
+      tab.classList.add('active');
+      activeProvider = tab.dataset.provider;
+      $('groq-section').style.display   = activeProvider === 'groq'   ? 'block' : 'none';
+      $('gemini-section').style.display = activeProvider === 'gemini' ? 'block' : 'none';
+    };
+  });
+
+  $('toggle-vis').onclick  = () => { const i=$('api-key-input');  i.type = i.type==='password'?'text':'password'; };
+  $('toggle-vis-g').onclick= () => { const i=$('api-key-input-g'); i.type = i.type==='password'?'text':'password'; };
+
+  const doSetup = () => handleSetup(activeProvider);
+  $('setup-submit').onclick = doSetup;
+  $('api-key-input').onkeydown   = e => { if(e.key==='Enter') doSetup(); };
+  $('api-key-input-g').onkeydown = e => { if(e.key==='Enter') doSetup(); };
+}
+
+async function handleSetup(prov = 'groq') {
+  const keyInput = prov === 'groq' ? $('api-key-input') : $('api-key-input-g');
+  const key = keyInput?.value.trim() || '';
+  const errEl = $('setup-error');
+  const btn = $('setup-submit');
+  if (!key) { showErr(errEl, 'Please enter your API key'); return; }
+  if (key.length < 20) { showErr(errEl, '❌ Key too short — paste the full key'); return; }
+
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span> Connecting...';
+  errEl.classList.add('hidden');
+
+  try {
+    provider = prov;
+    if (prov === 'groq') {
+      // Quick test call to Groq
+      await callGroq(key, 'Hi', null, [], 0.1);
+    } else {
+      await discoverModel(key);
+    }
+    Storage.saveApiKey(key);
+    Storage.saveProvider(prov);
+    State.apiKey = key;
+    go('dashboard');
+  } catch(err) {
+    const msg = err.message || '';
+    if (msg.toLowerCase().includes('quota') || msg.toLowerCase().includes('limit')) {
+      Storage.saveApiKey(key); Storage.saveProvider(prov); State.apiKey = key; go('dashboard'); return;
+    }
+    showErr(errEl, `❌ ${msg}`);
+    btn.disabled = false;
+    btn.innerHTML = '<span>Connect &amp; Launch</span><span class="btn-arrow">→</span>';
+  }
+}
+
+
+// ══════════════════════════════════════════════════════════════
+// SCREEN: DASHBOARD
+// ══════════════════════════════════════════════════════════════
+const EXAMPLE_TASKS = [
+  'Summarize legal contracts',
+  'Write cold sales emails',
+  'Explain code to beginners',
+  'Plan weekly meal prep',
+  'Answer customer support questions',
+];
+
+function renderDashboard(el) {
+  const models = Storage.loadAllModels();
+  el.innerHTML = `
+  <div class="dashboard-screen">
+    <header class="app-header">
+      <div class="header-logo">
+        <span class="logo-icon-sm">⚡</span>
+        <span class="header-brand">AI Forge</span>
+      </div>
+      <div class="header-actions">
+        <span class="model-count">${models.length} model${models.length!==1?'s':''}</span>
+        <button class="btn-ghost" id="change-key-btn">🔑 API Key</button>
+        <button class="btn-primary" id="create-btn">+ Create Model</button>
+      </div>
+    </header>
+
+    <div class="dashboard-hero">
+      <div class="hero-text">
+        <h1>Your AI Model <span class="gradient-text">Factory</span></h1>
+        <p>Describe any task — AI Forge generates a fully configured AI model for it in seconds.</p>
+      </div>
+      ${models.length===0?`<div class="hero-cta"><button class="btn-primary btn-large" id="hero-create">🤖 Build Your First AI Model</button></div>`:''}
+    </div>
+
+    ${models.length>0 ? `
+    <section class="models-section">
+      <div class="section-header">
+        <h2>Your AI Models</h2>
+        <span class="section-hint">Click any model to chat with it</span>
+      </div>
+      <div class="models-grid">
+        ${models.map(modelCard).join('')}
+      </div>
+    </section>` : `
+    <section class="empty-state">
+      <div class="empty-icon">🏗️</div>
+      <h3>No models yet</h3>
+      <p>Create your first AI model — it only takes 30 seconds!</p>
+      <div class="example-tasks">
+        <p class="example-label">Try creating a model for:</p>
+        <div class="example-chips">
+          ${EXAMPLE_TASKS.map(t=>`<button class="example-chip" data-task="${t}">${t}</button>`).join('')}
+        </div>
+      </div>
+    </section>`}
+  </div>`;
+
+  $('create-btn').onclick = () => go('builder', {builderData:{description:'',category:'assistant'}});
+  $('hero-create')?.addEventListener('click', () => go('builder', {builderData:{description:'',category:'assistant'}}));
+  $('change-key-btn').onclick = () => {
+    if(confirm('Change your API key?')) { Storage.clearApiKey(); State.apiKey=''; go('setup'); }
+  };
+  document.querySelectorAll('.model-card-chat').forEach(b => b.onclick = e => { e.stopPropagation(); openModel(b.dataset.id); });
+  document.querySelectorAll('.model-card-delete').forEach(b => b.onclick = e => { e.stopPropagation(); handleDelete(b.dataset.id); });
+  document.querySelectorAll('.model-card').forEach(c => c.onclick = () => openModel(c.dataset.id));
+  document.querySelectorAll('.example-chip').forEach(c => c.onclick = () => go('builder',{builderData:{description:c.dataset.task,category:'assistant'}}));
+}
+
+function modelCard(m) {
+  const cat = getCatById(m.category);
+  const date = new Date(m.createdAt).toLocaleDateString('en-US',{month:'short',day:'numeric'});
+  return `
+  <div class="model-card" data-id="${m.id}" style="--card-gradient:${m.categoryGradient||cat.gradient}">
+    <div class="model-card-glow"></div>
+    <div class="model-card-inner">
+      <div class="model-card-header">
+        <div class="model-icon" style="background:${m.categoryGradient||cat.gradient}">${m.categoryIcon||cat.icon}</div>
+        <div class="model-card-meta">
+          <span class="model-category-label">${m.categoryLabel||cat.label}</span>
+          <span class="model-date">${date}</span>
+        </div>
+        <button class="model-card-delete btn-icon-danger" data-id="${m.id}" title="Delete">🗑</button>
+      </div>
+      <div class="model-card-body">
+        <h3 class="model-name">${m.name}</h3>
+        <p class="model-tagline">${m.tagline}</p>
+      </div>
+      <div class="model-card-footer">
+        <div class="model-caps">${(m.capabilities||[]).slice(0,2).map(c=>`<span class="cap-tag">${c}</span>`).join('')}</div>
+        <button class="btn-chat model-card-chat" data-id="${m.id}">Chat <span class="arrow-right">→</span></button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function handleDelete(id) {
+  const m = Storage.loadModel(id);
+  if(!m) return;
+  if(confirm(`Delete "${m.name}"? This cannot be undone.`)) { Storage.deleteModel(id); renderDashboard(app()); }
+}
+
+function openModel(id) {
+  const m = Storage.loadModel(id);
+  if(!m) return;
+  go('chat', {currentModel:m, chatHistory:m.chatHistory||[]});
+}
+
+// ══════════════════════════════════════════════════════════════
+// SCREEN: BUILDER
+// ══════════════════════════════════════════════════════════════
+function renderBuilder(el) {
+  el.innerHTML = `
+  <div class="builder-screen">
+    <header class="builder-header">
+      <button class="btn-back" id="back-dash">← Dashboard</button>
+      <div class="step-indicator">
+        <div class="step active">1</div><div class="step-line"></div>
+        <div class="step">2</div><div class="step-line"></div>
+        <div class="step">3</div>
+      </div>
+      <span class="step-label">Describe Your Model</span>
+    </header>
+    <div class="builder-content">
+      <div class="builder-card glass-card">
+        <div class="builder-title-group">
+          <h2>What should your AI model do?</h2>
+          <p>Describe the task in plain English. AI Forge will design the perfect model for it.</p>
+        </div>
+        <div class="input-group">
+          <label for="model-desc">Task Description</label>
+          <textarea id="model-desc" class="text-area" rows="5"
+            placeholder="e.g. A friendly customer support agent for a bakery that helps customers with orders, ingredients, and allergies...">${State.builderData.description}</textarea>
+          <div class="char-counter"><span id="char-ct">0</span>/500</div>
+        </div>
+        <div class="input-group">
+          <label>
+            Model Category
+            <span id="auto-detect-badge" class="auto-badge" style="display:none">✨ Auto-detected</span>
+          </label>
+          <div class="category-grid">
+            ${MODEL_CATEGORIES.map(c=>`
+              <button class="category-btn ${State.builderData.category===c.id?'selected':''}"
+                data-cat="${c.id}" style="--cat-gradient:${c.gradient}">
+                <span class="cat-icon">${c.icon}</span>
+                <span class="cat-label">${c.label}</span>
+              </button>`).join('')}
+          </div>
+        </div>
+        <div class="builder-actions">
+          <button class="btn-primary btn-large" id="gen-btn">
+            <span>⚙️ Generate AI Model</span><span class="btn-arrow">→</span>
+          </button>
+        </div>
+      </div>
+      <div class="builder-tips">
+        <h3>✨ Tips for great results</h3>
+        <ul>
+          <li>Mention the <strong>target audience</strong> (e.g., "for beginners")</li>
+          <li>Specify the <strong>tone</strong> (e.g., "formal", "friendly")</li>
+          <li>Include <strong>what it should NOT do</strong></li>
+          <li>Add <strong>domain context</strong> (e.g., "for e-commerce")</li>
+        </ul>
+      </div>
+    </div>
+  </div>`;
+
+  $('back-dash').onclick = () => go('dashboard');
+
+  const ta = $('model-desc');
+  const ct = $('char-ct');
+  ct.textContent = ta.value.length;
+
+  let manualOverride = false;
+
+  function selectCategory(catId, auto = false) {
+    document.querySelectorAll('.category-btn').forEach(x => x.classList.remove('selected'));
+    const btn = document.querySelector(`.category-btn[data-cat="${catId}"]`);
+    if (btn) btn.classList.add('selected');
+    State.builderData.category = catId;
+    const badge = $('auto-detect-badge');
+    if (badge) badge.style.display = auto ? 'inline-flex' : 'none';
+  }
+
+  ta.oninput = () => {
+    if (ta.value.length > 500) ta.value = ta.value.slice(0, 500);
+    ct.textContent = ta.value.length;
+    // Auto-detect only if user hasn't manually chosen
+    if (!manualOverride && ta.value.length > 10) {
+      const detected = autoDetectCategory(ta.value);
+      if (detected) selectCategory(detected, true);
+    }
+    if (ta.value.length === 0) { manualOverride = false; $('auto-detect-badge').style.display = 'none'; }
+  };
+
+  document.querySelectorAll('.category-btn').forEach(b => b.onclick = () => {
+    manualOverride = true;
+    selectCategory(b.dataset.cat, false);
+  });
+
+  // Run detection on load if there's already a description
+  if (ta.value.length > 10) {
+    const detected = autoDetectCategory(ta.value);
+    if (detected) selectCategory(detected, true);
+  }
+
+  $('gen-btn').onclick = () => {
+    const desc = $('model-desc').value.trim();
+    if(!desc) { $('model-desc').classList.add('input-error'); $('model-desc').focus(); return; }
+    State.builderData.description = desc;
+    go('generating');
+    startGeneration();
+  };
+}
+
+// ══════════════════════════════════════════════════════════════
+// SCREEN: GENERATING
+// ══════════════════════════════════════════════════════════════
+function renderGenerating(el) {
+  el.innerHTML = `
+  <div class="builder-screen generating-screen">
+    <div class="generating-card glass-card">
+      <div class="generating-animation">
+        <div class="orbit-ring ring-1"></div>
+        <div class="orbit-ring ring-2"></div>
+        <div class="orbit-ring ring-3"></div>
+        <div class="center-core">⚡</div>
+      </div>
+      <h2 class="generating-title">Building Your AI Model</h2>
+      <p id="gen-status" class="generating-status">Initializing...</p>
+      <div class="progress-bar-container">
+        <div class="progress-bar" id="gen-bar" style="width:5%"></div>
+      </div>
+      <p class="generating-hint">AI Forge is designing a custom AI for your specific task</p>
+    </div>
+  </div>`;
+}
+
+const GEN_STEPS = [
+  {msg:'Analyzing your requirements...',    pct:20},
+  {msg:'Designing model architecture...',   pct:40},
+  {msg:'Crafting the system prompt...',     pct:60},
+  {msg:'Configuring personality...',        pct:80},
+  {msg:'Finalizing your model...',          pct:95},
+];
+
+async function startGeneration() {
+  let si = 0;
+  const iv = setInterval(() => {
+    if(si < GEN_STEPS.length) {
+      const s = GEN_STEPS[si++];
+      const st = $('gen-status'); const bar = $('gen-bar');
+      if(st) st.textContent = s.msg;
+      if(bar) bar.style.width = s.pct + '%';
+    }
+  }, 1000);
+
+  try {
+    const model = await generateModel(
+      State.apiKey,
+      State.builderData.description,
+      State.builderData.category,
+      msg => { const el=$('gen-status'); if(el) el.textContent=msg; }
+    );
+    clearInterval(iv);
+    const bar=$('gen-bar'); if(bar) bar.style.width='100%';
+    await delay(400);
+    State.generatedConfig = model;
+    go('review');
+  } catch(err) {
+    clearInterval(iv);
+    app().innerHTML = `
+    <div class="builder-screen" style="align-items:center;justify-content:center;display:flex">
+      <div class="error-card glass-card">
+        <div class="error-icon">⚠️</div>
+        <h2>Generation Failed</h2>
+        <p>${err.message}</p>
+        <div class="error-actions">
+          <button class="btn-primary" id="retry-btn">Try Again</button>
+          <button class="btn-ghost" id="err-back">← Back</button>
+        </div>
+      </div>
+    </div>`;
+    $('retry-btn').onclick = () => { go('generating'); startGeneration(); };
+    $('err-back').onclick  = () => go('builder');
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
+// SCREEN: REVIEW
+// ══════════════════════════════════════════════════════════════
+function renderReview(el) {
+  const m = State.generatedConfig;
+  const cat = getCatById(m.category);
+  el.innerHTML = `
+  <div class="builder-screen review-screen">
+    <header class="builder-header">
+      <button class="btn-back" id="rev-back">← Redesign</button>
+      <div class="step-indicator">
+        <div class="step done">✓</div><div class="step-line done"></div>
+        <div class="step done">✓</div><div class="step-line done"></div>
+        <div class="step active">3</div>
+      </div>
+      <span class="step-label">Review &amp; Launch</span>
+    </header>
+    <div class="review-layout">
+      <div class="review-preview">
+        <div class="preview-model-card" style="--card-gradient:${m.categoryGradient||cat.gradient}">
+          <div class="preview-card-glow"></div>
+          <div class="preview-icon" style="background:${m.categoryGradient||cat.gradient}">${m.categoryIcon||cat.icon}</div>
+          <div class="preview-name-edit">
+            <input type="text" id="edit-name" class="name-edit-input" value="${m.name}" />
+          </div>
+          <p class="preview-tagline">${m.tagline}</p>
+          <div class="preview-stats">
+            <div class="stat"><span class="stat-label">Category</span><span class="stat-value">${m.categoryLabel||cat.label}</span></div>
+            <div class="stat"><span class="stat-label">Temp</span><span class="stat-value">${m.temperature.toFixed(1)}</span></div>
+            <div class="stat"><span class="stat-label">Skills</span><span class="stat-value">${m.capabilities?.length||0}</span></div>
+          </div>
+          <div class="preview-caps">${(m.capabilities||[]).map(c=>`<span class="cap-tag">${c}</span>`).join('')}</div>
+        </div>
+        <div class="review-actions-sidebar">
+          <button class="btn-primary btn-full btn-large" id="launch-btn">🚀 Launch &amp; Chat</button>
+          <button class="btn-secondary btn-full" id="save-btn">💾 Save to Library</button>
+          <button class="btn-ghost btn-full" id="regen-btn">🔄 Regenerate</button>
+        </div>
+      </div>
+      <div class="review-details">
+        <div class="review-section glass-card">
+          <h3>💬 Persona</h3><p>${m.persona}</p>
+        </div>
+        <div class="review-section glass-card">
+          <h3>🎯 Example Questions</h3>
+          <ul class="example-q-list">${(m.exampleQuestions||[]).map(q=>`<li>"${q}"</li>`).join('')}</ul>
+        </div>
+        <div class="review-section glass-card expandable">
+          <div class="section-toggle" id="tog-prompt">
+            <h3>⚙️ System Prompt</h3><span class="toggle-arrow">▼</span>
+          </div>
+          <div id="prompt-wrap" style="display:none;margin-top:12px">
+            <textarea class="prompt-editor" id="edit-prompt" rows="10">${m.systemPrompt}</textarea>
+          </div>
+        </div>
+        <div class="review-section glass-card">
+          <h3>🚫 Limitations</h3><p>${m.limitations}</p>
+        </div>
+        <div class="review-section glass-card export-section">
+          <h3>📤 Export</h3>
+          <div class="export-actions">
+            <button class="btn-export" id="exp-json">Export as JSON</button>
+            <button class="btn-export" id="exp-py">Export as Python</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>`;
+
+  $('rev-back').onclick = () => go('builder');
+  $('tog-prompt').onclick = () => {
+    const w=$('prompt-wrap'), a=document.querySelector('.toggle-arrow');
+    w.style.display = w.style.display==='none'?'block':'none';
+    a.textContent = w.style.display==='none'?'▼':'▲';
+  };
+  $('launch-btn').onclick = () => { applyEdits(); Storage.saveModel(State.generatedConfig); go('chat',{currentModel:State.generatedConfig,chatHistory:[]}); };
+  $('save-btn').onclick   = () => { applyEdits(); Storage.saveModel(State.generatedConfig); go('dashboard'); };
+  $('regen-btn').onclick  = () => { go('generating'); startGeneration(); };
+  $('exp-json').onclick   = () => { applyEdits(); downloadText(`${State.generatedConfig.name}.json`, JSON.stringify(State.generatedConfig, null, 2)); };
+  $('exp-py').onclick     = () => { applyEdits(); downloadText(`model.py`, exportPython(State.generatedConfig)); };
+}
+
+function applyEdits() {
+  const n=$('edit-name'), p=$('edit-prompt');
+  if(n) State.generatedConfig.name = n.value.trim()||State.generatedConfig.name;
+  if(p) State.generatedConfig.systemPrompt = p.value;
+}
+
+function exportPython(m) {
+  return `# ${m.name} — Generated by AI Forge\nimport google.generativeai as genai\ngenai.configure(api_key="YOUR_KEY")\nmodel = genai.GenerativeModel("gemini-1.5-flash", system_instruction="""${m.systemPrompt}""", generation_config={"temperature":${m.temperature}})\nchat = model.start_chat()\nprint(chat.send_message("Hello!").text)\n`;
+}
+
+// ══════════════════════════════════════════════════════════════
+// SCREEN: CHAT
+// ══════════════════════════════════════════════════════════════
+function renderChat(el) {
+  const m = State.currentModel;
+  const cat = getCatById(m.category);
+  el.innerHTML = `
+  <div class="chat-screen">
+    <aside class="chat-sidebar">
+      <div class="sidebar-header">
+        <button class="btn-back" id="back-lib">← Library</button>
+      </div>
+      <div class="sidebar-model-card" style="--card-gradient:${m.categoryGradient||cat.gradient}">
+        <div class="sidebar-model-icon" style="background:${m.categoryGradient||cat.gradient}">${m.categoryIcon||cat.icon}</div>
+        <h3 class="sidebar-model-name">${m.name}</h3>
+        <p class="sidebar-model-tagline">${m.tagline}</p>
+        <div class="sidebar-meta">
+          <span class="meta-chip">${m.categoryLabel||cat.label}</span>
+          <span class="meta-chip">temp: ${m.temperature?.toFixed(1)}</span>
+        </div>
+      </div>
+      <div class="sidebar-section">
+        <h4>Try asking:</h4>
+        <div class="example-q-chips">
+          ${(m.exampleQuestions||[]).map(q=>`<button class="example-q-chip" data-q="${q.replace(/"/g,'&quot;')}">${q}</button>`).join('')}
+        </div>
+      </div>
+      <div class="sidebar-section sidebar-capabilities">
+        <h4>Capabilities:</h4>
+        <ul>${(m.capabilities||[]).map(c=>`<li><span class="cap-bullet">▸</span>${c}</li>`).join('')}</ul>
+      </div>
+      <div class="sidebar-actions">
+        <button class="btn-ghost btn-full" id="clear-chat">🗑 Clear Chat</button>
+        <button class="btn-ghost btn-full" id="exp-cfg">📤 Export Config</button>
+      </div>
+    </aside>
+    <main class="chat-main">
+      <div class="chat-header">
+        <div class="chat-model-info">
+          <div class="chat-model-icon-sm" style="background:${m.categoryGradient||cat.gradient}">${m.categoryIcon||cat.icon}</div>
+          <div>
+            <h2 class="chat-model-name">${m.name}</h2>
+            <span class="chat-status">● Online</span>
+          </div>
+        </div>
+        <button class="btn-ghost" id="back-lib-mob">← Back</button>
+      </div>
+      <div class="chat-messages" id="chat-messages">
+        ${State.chatHistory.length===0 ? `
+        <div class="message-welcome">
+          <span class="welcome-icon">${m.categoryIcon||'🤖'}</span>
+          <h3>Hi! I'm ${m.name}</h3>
+          <p>${m.tagline}</p>
+        </div>` : ''}
+        ${State.chatHistory.map(renderMsg).join('')}
+      </div>
+      <div class="chat-input-area">
+        <div class="chat-input-wrapper">
+          <textarea id="chat-input" class="chat-textarea" placeholder="Message ${m.name}..." rows="1"></textarea>
+          <button class="btn-send" id="send-btn">↑</button>
+        </div>
+        <p class="chat-disclaimer">AI Forge • Powered by Gemini</p>
+      </div>
+    </main>
+  </div>`;
+
+  scrollBottom();
+
+  $('back-lib').onclick = () => go('dashboard');
+  $('back-lib-mob').onclick = () => go('dashboard');
+  $('clear-chat').onclick = () => {
+    if(confirm('Clear chat history?')) { State.chatHistory=[]; Storage.updateChat(m.id,[]); renderChat(app()); }
+  };
+  $('exp-cfg').onclick = () => downloadText(`${m.name}.json`, JSON.stringify(m,null,2));
+
+  document.querySelectorAll('.example-q-chip').forEach(c => c.onclick = () => { $('chat-input').value=c.dataset.q; $('chat-input').focus(); });
+
+  const input = $('chat-input');
+  input.oninput = () => { input.style.height='auto'; input.style.height=Math.min(input.scrollHeight,150)+'px'; };
+  input.onkeydown = e => { if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); sendMsg(); } };
+  $('send-btn').onclick = sendMsg;
+}
+
+function renderMsg(msg) {
+  const isUser = msg.role==='user';
+  const m = State.currentModel;
+  return `
+  <div class="message ${isUser?'message-user':'message-ai'}">
+    ${!isUser?`<div class="message-avatar">${m?.categoryIcon||'🤖'}</div>`:''}
+    <div class="message-bubble">
+      <div class="message-content">${fmt(msg.content)}</div>
+      <div class="message-time">${fmtTime(msg.timestamp)}</div>
+    </div>
+  </div>`;
+}
+
+async function sendMsg() {
+  const input = $('chat-input');
+  const text = input.value.trim();
+  if(!text || State.isLoading) return;
+
+  State.isLoading = true;
+  input.value = ''; input.style.height = 'auto';
+
+  const userMsg = {role:'user', content:text, timestamp:new Date().toISOString()};
+  State.chatHistory.push(userMsg);
+
+  const msgs = $('chat-messages');
+  msgs.innerHTML += renderMsg(userMsg);
+  msgs.innerHTML += `
+    <div class="message message-ai" id="typing-ind">
+      <div class="message-avatar">${State.currentModel?.categoryIcon||'🤖'}</div>
+      <div class="message-bubble">
+        <div class="typing-dots"><span></span><span></span><span></span></div>
+      </div>
+    </div>`;
+  scrollBottom();
+  $('send-btn').disabled = true;
+
+  try {
+    const history = State.chatHistory.slice(0,-1).map(msg=>({
+      role: msg.role==='user'?'user':'model',
+      parts:[{text:msg.content}]
+    }));
+    const reply = await callGemini(State.apiKey, text, State.currentModel.systemPrompt, history, State.currentModel.temperature);
+    const aiMsg = {role:'assistant', content:reply, timestamp:new Date().toISOString()};
+    State.chatHistory.push(aiMsg);
+    Storage.updateChat(State.currentModel.id, State.chatHistory);
+    $('typing-ind')?.remove();
+    msgs.innerHTML += renderMsg(aiMsg);
+    scrollBottom();
+  } catch(err) {
+    $('typing-ind')?.remove();
+    State.chatHistory.pop();
+    msgs.innerHTML += `
+    <div class="message message-ai">
+      <div class="message-avatar">⚠️</div>
+      <div class="message-bubble error-bubble">
+        <div class="message-content">Error: ${err.message}</div>
+      </div>
+    </div>`;
+    scrollBottom();
+  } finally {
+    State.isLoading = false;
+    $('send-btn').disabled = false;
+    $('chat-input')?.focus();
+  }
+}
+
+// ── Error helper ─────────────────────────────────────────────
+function showErr(el, msg) { el.textContent=msg; el.classList.remove('hidden'); }
+
+// ── Init ─────────────────────────────────────────────────────
+window.addEventListener('DOMContentLoaded', async () => {
+  await delay(1300);
+  const splash = $('loading-splash');
+  if(splash){ splash.classList.add('hidden'); setTimeout(()=>splash.remove(),400); }
+
+  State.apiKey  = Storage.loadApiKey();
+  provider      = Storage.loadProvider();
+  go(State.apiKey ? 'dashboard' : 'setup');
+
+  document.addEventListener('keydown', e => {
+    if(e.key==='Escape' && (State.screen==='chat'||State.screen==='builder'||State.screen==='review')) go('dashboard');
+  });
+});
+</script>
+</body>
+</html>
